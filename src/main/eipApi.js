@@ -147,6 +147,12 @@ async function replyTicket(id, payload) {
   return res.data.data;
 }
 
+// 撤回送錯的回覆(限最新一則)，回傳更新後的工單欄位與被撤回的內容undone_reply
+async function undoReply(id, replyId) {
+  const res = await client().post(`/tickets/${id}/replies/${replyId}/undo`);
+  return res.data.data;
+}
+
 // 轉單(僅限「專管」身份)：把工單改指派給其他工程師，不限自己負責的工單，說明文字選填(不寫就不新增回覆，避免影響工作量)
 // 個人資料同步(待辦/加星/工單類型標記/回覆範本/計時)：回傳{ data: {key: value}, updated_at: {key: time} }
 async function getDesktopData() {
@@ -250,6 +256,7 @@ module.exports = {
   getTicketSearchOptions,
   getTicket,
   replyTicket,
+  undoReply,
   transferTicket,
   deleteTicket,
   getDesktopData,

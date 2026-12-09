@@ -72,6 +72,15 @@
       <label>模型名稱
         <input type="text" id="set-llm-model" placeholder="qwen2.5-coder" />
       </label>
+      <label>兩段式篩選閾值(diff字數，超過才先篩選再生成)
+        <input type="number" id="set-llm-filter-threshold" min="2000" step="1000" placeholder="20000" />
+      </label>
+      <label>向量模型(選填，diff過大時用來篩選相關程式)
+        <input type="text" id="set-llm-embed-model" placeholder="例如 bge-m3；空白=只用關鍵字篩選" />
+      </label>
+      <label>向量模型 Base URL(選填，空白=同上方Base URL)
+        <input type="text" id="set-llm-embed-baseurl" placeholder="http://localhost:11434/v1" />
+      </label>
     </fieldset>
     <fieldset>
       <legend>信箱設定(收件匣顯示用，IMAP)</legend>

@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('api', {
     getTicketSearchOptions: invoke('eip:get-ticket-search-options'),
     getTicket: invoke('eip:get-ticket'),
     replyTicket: invoke('eip:reply-ticket'),
+    undoReply: invoke('eip:undo-reply'),
     transferTicket: invoke('eip:transfer-ticket'),
     updateTicketVersion: invoke('eip:update-ticket-version'),
     updateTicketTimes: invoke('eip:update-ticket-times'),

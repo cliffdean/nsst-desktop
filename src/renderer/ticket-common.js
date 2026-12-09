@@ -861,8 +861,30 @@ function ticketReplyHtml(r, collapsible = false) {
       ${workLine}
       <div class="ts-reply-body">${replyBodyHtml(r.reply)}</div>
       ${files}
+      ${r.can_undo ? `<div><button type="button" class="btn-undo-reply" data-reply-id="${r.id}" title="送錯了：刪除這則回覆，工單狀態還原成送出前">↩ 撤回這則回覆</button></div>` : ''}
     </div>
   </div>`;
+}
+
+// 撤回回覆：被撤回的內容會複製到剪貼簿方便修改後重送；onDone(純文字內容)給呼叫端重新讀取畫面
+function bindUndoReply(container, ticket, onDone) {
+  container.querySelectorAll('.btn-undo-reply').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const reply = (ticket.replies || []).find((r) => String(r.id) === btn.dataset.replyId);
+      const duration = reply && Number(reply.actual_duration_seconds) > 0 ? `\n\n這則記錄的耗時 ${formatSeconds(reply.actual_duration_seconds)} 會一併刪除，重送前請用手動工時補回。` : '';
+      if (!confirm(`確定要撤回 ${formatTicketNo(ticket.id)} 的這則回覆嗎？\n回覆會刪除，工單狀態還原成送出前。${duration}`)) return;
+      btn.disabled = true;
+      const data = await call(window.api.eip.undoReply(ticket.id, btn.dataset.replyId), (err) => alert('撤回失敗：' + err));
+      if (!data) {
+        btn.disabled = false;
+        return;
+      }
+      const text = String(data.undone_reply || '').replace(/<br\s*\/?>/gi, '\n');
+      window.api.clipboard.copy(text);
+      alert('已撤回，原回覆內容已複製到剪貼簿');
+      onDone(text);
+    });
+  });
 }
 
 // 收合式回覆列表點擊展開/收起：一次綁在容器上即可，不用每則回覆分別綁

@@ -436,6 +436,7 @@ fieldset { border: 1px solid #e2e5ea; border-radius: 4px; margin-top: 8px; }
 /* 緊急程度標籤：有標籤時由它往右推，狀態標籤緊貼在後 */
 .ticket-card .row1 .severity-badge { margin-left: auto; }
 .ticket-card .row1 .severity-badge + .status-badge { margin-left: 0; }
+#ai-status, #batch-ai-status { white-space: pre-line; }
 .severity-badge {
   display: inline-block;
   padding: 2px 8px;
@@ -693,9 +694,10 @@ fieldset { border: 1px solid #e2e5ea; border-radius: 4px; margin-top: 8px; }
 /* commit查看彈窗：左邊檔案清單、右邊異動內容，兩欄各自捲動，比清單內嵌展開寬敞很多 */
 .commit-modal-box { width: min(1400px, 96vw); height: 92vh; max-height: 92vh; }
 .commit-modal-box .modal-header h2 { flex: 1; font-size: 14px; word-break: break-word; }
-#commit-modal-msg { margin: 8px 0 4px; max-height: 22vh; overflow: auto; }
+/* 訊息區依內容撐高(最多40vh)且不被下方diff擠壓；下方檔案清單/diff只用剩餘空間 */
+#commit-modal-msg { flex: 0 0 auto; margin: 8px 0 4px; max-height: 40vh; overflow: auto; }
 #commit-modal-summary { margin-bottom: 6px; }
-.commit-modal-body { flex: 1 1 auto; min-height: 0; display: flex; gap: 8px; }
+.commit-modal-body { flex: 1 1 0; min-height: 0; display: flex; gap: 8px; }
 #commit-modal-files { flex: 0 0 34%; min-width: 0; overflow: auto; border: 1px solid #e3e6eb; border-radius: 4px; padding: 4px; background: #fafbfc; font-size: 12px; }
 #commit-modal-diff { flex: 1 1 auto; min-width: 0; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid #e3e6eb; border-radius: 4px; background: #fff; font-family: Consolas, monospace; font-size: 12px; white-space: pre; }
 .git-file-row.active { background: #dbe7fb; }

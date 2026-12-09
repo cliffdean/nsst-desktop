@@ -549,6 +549,7 @@ handle('eip:advanced-search-tickets', (filters) => eipApi.advancedSearchTickets(
 handle('eip:get-ticket-search-options', () => eipApi.getTicketSearchOptions());
 handle('eip:get-ticket', (id) => eipApi.getTicket(id));
 handle('eip:reply-ticket', (id, payload) => eipApi.replyTicket(id, payload));
+handle('eip:undo-reply', (id, replyId) => eipApi.undoReply(id, replyId));
 handle('eip:transfer-ticket', async (id, info, chgUserId, endTime, startTime) => {
   const result = await eipApi.transferTicket(id, info, chgUserId, endTime, startTime);
   // 轉單後負責人/狀態已變，通知主視窗(不論從主視窗或獨立工單視窗轉)重整左側清單，避免對舊資料誤操作

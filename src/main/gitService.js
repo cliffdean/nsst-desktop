@@ -25,8 +25,9 @@ async function collectChanges(sinceIso, projectId) {
   const repoPath = resolveRepoPath(projectId);
   const git = repo(repoPath);
   const status = await git.status();
-  const diffStaged = await git.diff(['--staged']);
-  const diffUnstaged = await git.diff();
+  // core.quotePath=false：中文檔名不跳脫，AI與關鍵字篩選才比對得到
+  const diffStaged = await git.raw(['-c', 'core.quotePath=false', 'diff', '--staged']);
+  const diffUnstaged = await git.raw(['-c', 'core.quotePath=false', 'diff']);
 
   let log = [];
   if (sinceIso) {
@@ -87,6 +88,8 @@ async function listCommits(projectId, limit) {
   }));
 }
 
+const COMMIT_DIFF_MAX_CHARS = 1000000;
+
 // 取選定commit(s)各自的完整訊息與diff，供AI生成回覆用(這些已經commit過了，不需要再產生新的commit訊息)
 async function getCommitsDetail(projectId, hashes) {
   const repoPath = resolveRepoPath(projectId);
@@ -94,8 +97,9 @@ async function getCommitsDetail(projectId, hashes) {
   const commits = [];
   for (const hash of hashes) {
     const message = (await git.show(['-s', '--format=%B', hash])).trim();
-    const diff = await git.show(['--format=', hash]);
-    commits.push({ hash, message, diff: diff.slice(0, 8000) });
+    const diff = await git.raw(['-c', 'core.quotePath=false', 'show', '--format=', hash]);
+    // 這裡只擋極端大的diff；送給AI前會依工單相關性篩選(diffFilter.js)，太早截斷會把相關修改切掉
+    commits.push({ hash, message, diff: diff.slice(0, COMMIT_DIFF_MAX_CHARS) });
   }
   return { repoPath, commits };
 }

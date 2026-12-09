@@ -1,5 +1,6 @@
 const OpenAI = require('openai');
 const { settingsStore } = require('./store');
+const { filterDiffs, DEFAULT_THRESHOLD } = require('./diffFilter');
 
 function client() {
   const llm = settingsStore.get('llm');
@@ -48,6 +49,10 @@ function fitDiff(diffText, budget) {
     .join('');
 }
 
+function uncommittedDiff(source) {
+  return [source.diffStaged, source.diffUnstaged, source.diffUntracked].filter(Boolean).join('\n');
+}
+
 // 兩種來源：commits=工單其實已經commit過了，選幾筆現有的commit來寫回覆(不需要再產生commit訊息);
 // uncommitted=目前工作區還沒commit的變更，這就是這次要做的內容，還需要生成commit訊息
 // 單張工單與批次工單共用同一套來源說明邏輯，只有前面包的工單資訊區塊不同
@@ -63,14 +68,12 @@ function buildSourceBlock(source) {
   } else if (source.mode === 'commits') {
     sourceText =
       `【本次參考的git提交紀錄(已經commit過了，不需要再產生commit訊息，commitMessage請回空字串)】\n` +
+      (source.filtered ? '(diff過大，下面只保留依工單內容篩選出的相關片段)\n' : '') +
       source.commits
-        .map((c, i) => `--- 提交${i + 1} (${c.hash.slice(0, 7)}) ---\n訊息：${c.message}\ndiff(節錄)：\n${fitDiff(c.diff, 6000)}`)
+        .map((c, i) => `--- 提交${i + 1} (${c.hash.slice(0, 7)}) ---\n訊息：${c.message}\ndiff(節錄)：\n${source.filtered ? c.diff || '(沒有與工單相關的片段)' : source.full ? c.diff : fitDiff(c.diff, 6000)}`)
         .join('\n\n');
   } else {
-    const diffText = fitDiff(
-      [source.diffStaged, source.diffUnstaged, source.diffUntracked].filter(Boolean).join('\n'),
-      16000
-    );
+    const diffText = source.filtered ? source.filteredDiff : source.full ? uncommittedDiff(source) : fitDiff(uncommittedDiff(source), 16000);
     const commitsText = (source.commitsSince || []).map((c) => `- ${c.message}`).join('\n');
     sourceText = `【目前git分支】${source.branch}
 【變更的檔案】
@@ -79,7 +82,7 @@ ${(source.changedFiles || []).join('\n') || '(無未commit變更)'}
 【期間內已commit的訊息】
 ${commitsText || '(無)'}
 
-【尚未commit的程式碼diff(節錄)】
+【尚未commit的程式碼diff(${source.filtered ? '過大，只保留依工單內容篩選出的相關片段' : '節錄'})】
 ${diffText || '(無)'}`;
   }
   return { sourceText, needCommitMessage };
@@ -285,17 +288,57 @@ async function callLlm(prompt) {
   return completion.choices[0].message.content || '';
 }
 
+// embedding模型是選填：沒設定就只用關鍵字篩選。有另外指定embedding位址時不帶聊天用的API Key，避免金鑰送到別的主機
+function embedder() {
+  const llm = settingsStore.get('llm');
+  if (!llm.embedModel) return null;
+  const api = llm.embedBaseURL ? new OpenAI({ baseURL: llm.embedBaseURL, apiKey: 'not-needed' }) : client();
+  return async (input) => {
+    const res = await api.embeddings.create({ model: llm.embedModel, input, encoding_format: 'float' });
+    return res.data.map((d) => d.embedding);
+  };
+}
+
+// diff太大時先依工單內容篩選，回傳篩選後的source與給畫面顯示的摘要
+async function narrowSource(source, tickets, userNote) {
+  if (source.mode === 'none') return { source };
+  const isCommits = source.mode === 'commits';
+  const groups = isCommits ? source.commits : [{ diff: uncommittedDiff(source) }];
+  const threshold = Number(settingsStore.get('llm').filterThreshold) || DEFAULT_THRESHOLD;
+  // 沒超過閾值：完整diff直接生成，不多花一次AI呼叫
+  if (groups.reduce((sum, g) => sum + (g.diff || '').length, 0) <= threshold) {
+    return { source: { ...source, full: true } };
+  }
+  const result = await filterDiffs({
+    budget: threshold,
+    groups,
+    title: tickets.map((t) => `${t.name || ''} ${t.summary || ''}`).join('\n'),
+    // 需求說明可能含HTML標籤，拿掉才不會變成關鍵字
+    text: [...tickets.map((t) => t.description || ''), userNote || ''].join('\n').replace(/<[^>]*>|&[a-z]+;/gi, ' '),
+    askLlm: async (prompt) => tryParseJson(await callLlm(prompt)),
+    embed: embedder(),
+  });
+  if (!result) return { source };
+  const narrowed = isCommits
+    ? { ...source, filtered: true, commits: source.commits.map((c, i) => ({ ...c, diff: result.diffs[i] })) }
+    : { ...source, filtered: true, filteredDiff: result.diffs[0] };
+  const { files, totalFiles, usedVector, warnings } = result;
+  return { source: narrowed, filterInfo: { files, totalFiles, usedVector, warnings } };
+}
+
 async function generateTicketReply({ ticket, source, durationSeconds, userNote, templateText, typeLabel }) {
-  const prompt = buildPrompt({ ticket, source, durationSeconds, userNote, templateText, typeLabel, todayDate: formatToday() });
+  const { source: narrowed, filterInfo } = await narrowSource(source, [ticket], userNote);
+  const prompt = buildPrompt({ ticket, source: narrowed, durationSeconds, userNote, templateText, typeLabel, todayDate: formatToday() });
   const text = await callLlm(prompt);
-  return parseResult(text, source.mode === 'uncommitted');
+  return { ...parseResult(text, source.mode === 'uncommitted'), filterInfo };
 }
 
 // 批次提交專用：tickets是這次一起選取、要套用同一份回覆的工單陣列(同一個專案)
 async function generateBatchReply({ tickets, source, durationSeconds, userNote, templateText, typeLabel }) {
-  const prompt = buildBatchPrompt({ tickets, source, durationSeconds, userNote, templateText, typeLabel, todayDate: formatToday() });
+  const { source: narrowed, filterInfo } = await narrowSource(source, tickets, userNote);
+  const prompt = buildBatchPrompt({ tickets, source: narrowed, durationSeconds, userNote, templateText, typeLabel, todayDate: formatToday() });
   const text = await callLlm(prompt);
-  return parseResult(text, source.mode === 'uncommitted');
+  return { ...parseResult(text, source.mode === 'uncommitted'), filterInfo };
 }
 
 module.exports = { generateTicketReply, generateBatchReply };

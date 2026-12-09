@@ -95,6 +95,9 @@ async function loadSettingsIntoForm() {
   $('set-llm-baseurl').value = settings.llm.baseURL || '';
   $('set-llm-apikey').value = settings.llm.apiKey || '';
   $('set-llm-model').value = settings.llm.model || '';
+  $('set-llm-filter-threshold').value = settings.llm.filterThreshold || '';
+  $('set-llm-embed-model').value = settings.llm.embedModel || '';
+  $('set-llm-embed-baseurl').value = settings.llm.embedBaseURL || '';
   $('set-mail-username').value = settings.mail.username || '';
   $('set-mail-password').value = settings.mail.password || '';
   $('set-mail-imap-host').value = settings.mail.imapHost || '';
@@ -209,6 +212,9 @@ async function saveSettings() {
       baseURL: $('set-llm-baseurl').value.trim(),
       apiKey: $('set-llm-apikey').value.trim(),
       model: $('set-llm-model').value.trim(),
+      filterThreshold: Number($('set-llm-filter-threshold').value) || 0, // 0=用預設值
+      embedModel: $('set-llm-embed-model').value.trim(),
+      embedBaseURL: $('set-llm-embed-baseurl').value.trim(),
     },
     mail: {
       username: $('set-mail-username').value.trim(),
@@ -1858,6 +1864,11 @@ function renderReplies(ticket) {
     : '<span style="color:#888;font-size:12px;">目前沒有回覆記錄</span>';
   bindAttachmentLinks($('detail-replies-list'));
   bindReplyToggles($('detail-replies-list'));
+  bindUndoReply($('detail-replies-list'), ticket, async (text) => {
+    await refreshTicketList();
+    await openTicketDetail(ticket.id);
+    $('reply-info').value = text; // 帶回原內容，修改後可直接重送
+  });
 }
 
 // 右側詳情：欄位順序與名稱對齊EIP總表；所有代碼(狀態/類型/人員ID等)都已由後端轉成文字，這裡不顯示任何裸ID
@@ -1913,6 +1924,10 @@ async function openTicketSearchDetail(id, syncList = false) {
     : '<span style="color:#888;font-size:12px;">目前沒有回覆記錄</span>';
 
   bindAttachmentLinks($('ticket-search-detail'));
+  bindUndoReply($('ticket-search-detail'), ticket, () => {
+    refreshTicketList();
+    openTicketSearchDetail(ticket.id);
+  });
 }
 
 async function refreshMail() {
@@ -2784,7 +2799,7 @@ async function generateBatchAiReply() {
   $('batch-reply-commit-message').value = withTicketPrefix(result.commitMessage, selected.map((t) => t.id));
   $('batch-ai-status').textContent = `已產生${
     autoNone ? `(${autoNone}，已自動改用無程式碼異動模式)` : ''
-  }，請自行確認/編輯後再送出(批次不會自動執行git commit，commit訊息請自行複製手動提交)。`;
+  }，請自行確認/編輯後再送出(批次不會自動執行git commit，commit訊息請自行複製手動提交)。${filterSummary(result.filterInfo)}`;
 }
 
 async function onCardTimerAction(ticketId, action) {
@@ -3683,7 +3698,7 @@ async function generateAiReply() {
   const srcLabel = source.mode === 'none' ? `無程式碼異動${autoNone ? `(${autoNone}，已自動改用此模式)` : ''}` : `套用git路徑：${repoPathForStatus}`;
   $('ai-status').textContent = `已產生(${srcLabel})，請自行確認/編輯後再送出${
     canCommit ? '；若要直接commit請按下方確認按鈕' : ''
-  }。`;
+  }。${filterSummary(result.filterInfo)}`;
 }
 
 async function confirmGitCommit() {
@@ -3710,6 +3725,14 @@ async function confirmGitCommit() {
   if (!result) return;
   $('git-commit-status').textContent = `已commit：${(result.commit || '').slice(0, 7)}（${result.repoPath}）`;
   $('btn-do-git-commit').classList.add('hidden');
+}
+
+// diff有經過篩選時，在狀態列列出挑了哪些檔案，讓使用者能判斷AI看的範圍對不對
+function filterSummary(info) {
+  if (!info) return '';
+  const names = info.files.slice(0, 8).join('、') + (info.files.length > 8 ? ' 等' : '');
+  const warn = info.warnings.length ? `(${info.warnings.join('；')})` : '';
+  return `\ndiff過大，已用${info.usedVector ? '關鍵字＋向量' : '關鍵字'}篩選 ${info.files.length}/${info.totalFiles} 個檔案：${names}${warn}`;
 }
 
 const TICKET_TYPE_LABELS = { bug: 'Bug回報', feature: '新增需求', optimize: '優化調整', inquiry: '詢問／諮詢', other: '其他' };

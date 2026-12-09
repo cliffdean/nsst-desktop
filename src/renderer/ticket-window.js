@@ -49,6 +49,7 @@ async function loadTicket() {
     : '<span style="color:#888;font-size:12px;">目前沒有回覆記錄</span>';
 
   bindAttachmentLinks($('tw-main'));
+  bindUndoReply($('tw-main'), ticket, loadTicket);
 }
 
 initMediaPreview();
