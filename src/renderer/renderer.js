@@ -1864,10 +1864,11 @@ function renderReplies(ticket) {
     : '<span style="color:#888;font-size:12px;">目前沒有回覆記錄</span>';
   bindAttachmentLinks($('detail-replies-list'));
   bindReplyToggles($('detail-replies-list'));
-  bindUndoReply($('detail-replies-list'), ticket, async (text) => {
+  bindUndoReply($('detail-replies-list'), ticket, async (text, gitHash) => {
     await refreshTicketList();
     await openTicketDetail(ticket.id);
     $('reply-info').value = text; // 帶回原內容，修改後可直接重送
+    $('reply-git-hash').value = gitHash;
   });
 }
 
@@ -2611,6 +2612,9 @@ async function openBatchPanel(mode) {
   $('batch-git-commits-list').innerHTML = '';
   $('batch-git-extra-note').value = '';
   $('batch-ai-status').textContent = '';
+  $('batch-reply-git-hash').value = '';
+  $('btn-batch-do-git-commit').classList.add('hidden');
+  $('batch-git-commit-status').textContent = '';
 
   renderBatchTimeList(selected);
 }
@@ -2644,6 +2648,7 @@ async function submitBatch() {
   renderTicketList();
   renderBatchTimeList(selectedTickets());
 
+  const gitHash = $('batch-reply-git-hash').value.trim();
   let okCount = 0;
   const errors = [];
   for (const ticket of selected) {
@@ -2653,6 +2658,7 @@ async function submitBatch() {
       info,
       status,
       transfer_to: transferTo,
+      git_hash: gitHash,
       work_start_time: stopped ? stopped.firstStart : undefined,
       work_end_time: stopped ? stopped.lastEnd : undefined,
       actual_duration_seconds: stopped ? stopped.totalSeconds : undefined,
@@ -2717,6 +2723,8 @@ async function generateBatchAiReply() {
   const selected = selectedTickets();
   if (selected.length < 2) return;
   $('batch-ai-status').textContent = 'AI產生中，請稍候...(git讀取+LLM，可能需要幾秒到數十秒)';
+  $('btn-batch-do-git-commit').classList.add('hidden');
+  $('batch-git-commit-status').textContent = '';
 
   const mode = document.querySelector('input[name="batch-git-source-mode"]:checked').value;
   const projectId = selected[0].project_id;
@@ -2797,9 +2805,11 @@ async function generateBatchAiReply() {
 
   $('batch-reply-info').value = result.reply || '';
   $('batch-reply-commit-message').value = withTicketPrefix(result.commitMessage, selected.map((t) => t.id));
+  const canCommit = source.mode === 'uncommitted' && !!result.commitMessage;
+  $('btn-batch-do-git-commit').classList.toggle('hidden', !canCommit);
   $('batch-ai-status').textContent = `已產生${
     autoNone ? `(${autoNone}，已自動改用無程式碼異動模式)` : ''
-  }，請自行確認/編輯後再送出(批次不會自動執行git commit，commit訊息請自行複製手動提交)。${filterSummary(result.filterInfo)}`;
+  }，請自行確認/編輯後再送出${canCommit ? '；若要直接commit請按下方確認按鈕' : ''}。${filterSummary(result.filterInfo)}`;
 }
 
 async function onCardTimerAction(ticketId, action) {
@@ -3383,6 +3393,7 @@ async function openTicketDetail(id) {
   $('git-commits-list').innerHTML = '';
   $('btn-do-git-commit').classList.add('hidden');
   $('git-commit-status').textContent = '';
+  $('reply-git-hash').value = '';
   clearPendingFiles();
   renderAttachments(ticket);
   renderReplies(ticket);
@@ -3701,9 +3712,27 @@ async function generateAiReply() {
   }。${filterSummary(result.filterInfo)}`;
 }
 
-async function confirmGitCommit() {
-  if (!state.currentTicket) return;
-  const message = $('reply-commit-message').value.trim();
+// ---- 回覆表單的Git Hash欄位(單張詳情與批次共用) ----
+
+// 只增減指定的hash，使用者自己手動填的保留
+function updateGitHashField(input, add, remove = []) {
+  const hashes = input.value.split(/[\s,，、;；]+/).filter((h) => h && !remove.includes(h));
+  input.value = Array.from(new Set([...hashes, ...add])).join(',');
+}
+
+// 勾選/取消commit時同步Git Hash欄位；綁在清單容器上，重新載入清單不用重綁
+function bindCommitHashSync(container, input) {
+  container.addEventListener('change', (e) => {
+    const { type, value, checked } = e.target;
+    if (type !== 'checkbox') return;
+    const hash = value.slice(0, 7); // 回覆只填短碼
+    updateGitHashField(input, checked ? [hash] : [], checked ? [] : [hash]);
+  });
+}
+
+// isStillCurrent：commit執行期間畫面可能已經切到別張工單，那就不能把hash填進去
+async function commitFromForm({ projectId, messageEl, statusEl, hashEl, button, isStillCurrent }) {
+  const message = messageEl.value.trim();
   if (!message) {
     alert('commit訊息是空的，請先產生或自行輸入');
     return;
@@ -3715,16 +3744,48 @@ async function confirmGitCommit() {
   ) {
     return;
   }
-  $('git-commit-status').textContent = '執行中...';
-  const result = await call(
-    window.api.git.commit(state.currentTicket.project_id, message),
-    (err) => {
-      $('git-commit-status').textContent = 'commit失敗：' + err;
-    }
-  );
-  if (!result) return;
-  $('git-commit-status').textContent = `已commit：${(result.commit || '').slice(0, 7)}（${result.repoPath}）`;
-  $('btn-do-git-commit').classList.add('hidden');
+  statusEl.textContent = '執行中...';
+  button.disabled = true; // 避免連按送出兩次commit
+  const result = await call(window.api.git.commit(projectId, message), (err) => {
+    if (isStillCurrent()) statusEl.textContent = 'commit失敗：' + err;
+  });
+  button.disabled = false;
+  if (!result || !isStillCurrent()) return;
+  if (!result.hash) {
+    statusEl.textContent = `沒有產生新的commit(可能沒有可提交的變更)（${result.repoPath}）`;
+    return;
+  }
+  updateGitHashField(hashEl, [result.hash]);
+  statusEl.textContent = `已commit：${result.hash}，已填入Git Hash欄位（${result.repoPath}）`;
+  button.classList.add('hidden');
+}
+
+function confirmGitCommit() {
+  if (!state.currentTicket) return;
+  const ticketId = state.currentTicket.id;
+  return commitFromForm({
+    projectId: state.currentTicket.project_id,
+    messageEl: $('reply-commit-message'),
+    statusEl: $('git-commit-status'),
+    hashEl: $('reply-git-hash'),
+    button: $('btn-do-git-commit'),
+    isStillCurrent: () => !!state.currentTicket && state.currentTicket.id === ticketId,
+  });
+}
+
+function confirmBatchGitCommit() {
+  const selected = selectedTickets();
+  if (!selected.length) return;
+  const selectedKey = () => selectedTickets().map((t) => t.id).join(',');
+  const key = selectedKey();
+  return commitFromForm({
+    projectId: selected[0].project_id,
+    messageEl: $('batch-reply-commit-message'),
+    statusEl: $('batch-git-commit-status'),
+    hashEl: $('batch-reply-git-hash'),
+    button: $('btn-batch-do-git-commit'),
+    isStillCurrent: () => selectedKey() === key,
+  });
 }
 
 // diff有經過篩選時，在狀態列列出挑了哪些檔案，讓使用者能判斷AI看的範圍對不對
@@ -3791,6 +3852,7 @@ async function submitReply() {
     status,
     transfer_to: transferTo,
     fileid: state.pendingFiles.map((f) => f.id).join(','),
+    git_hash: $('reply-git-hash').value.trim(),
     work_start_time: stopped ? stopped.firstStart : undefined,
     work_end_time: stopped ? stopped.lastEnd : undefined,
     actual_duration_seconds: stopped ? stopped.totalSeconds : undefined,
@@ -4021,6 +4083,9 @@ document
 $('btn-load-commits').addEventListener('click', loadCommitsList);
 $('git-commits-filter').addEventListener('input', (e) => filterCommitList($('git-commits-list'), e.target.value));
 $('btn-do-git-commit').addEventListener('click', confirmGitCommit);
+$('btn-batch-do-git-commit').addEventListener('click', confirmBatchGitCommit);
+bindCommitHashSync($('git-commits-list'), $('reply-git-hash'));
+bindCommitHashSync($('batch-git-commits-list'), $('batch-reply-git-hash'));
 let historySearchTimer = null;
 $('ticket-search').addEventListener('input', () => {
   state.searchQuery = $('ticket-search').value;

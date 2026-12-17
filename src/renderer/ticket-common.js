@@ -860,6 +860,7 @@ function ticketReplyHtml(r, collapsible = false) {
     <div class="ts-reply-content">
       ${workLine}
       <div class="ts-reply-body">${replyBodyHtml(r.reply)}</div>
+      ${r.git_hash ? `<div class="ts-reply-work" title="${escapeHtml(r.git_hash)}">Git Hash：${escapeHtml(String(r.git_hash).split(',').map((h) => h.slice(0, 7)).join('、'))}</div>` : ''}
       ${files}
       ${r.can_undo ? `<div><button type="button" class="btn-undo-reply" data-reply-id="${r.id}" title="送錯了：刪除這則回覆，工單狀態還原成送出前">↩ 撤回這則回覆</button></div>` : ''}
     </div>
@@ -882,7 +883,7 @@ function bindUndoReply(container, ticket, onDone) {
       const text = String(data.undone_reply || '').replace(/<br\s*\/?>/gi, '\n');
       window.api.clipboard.copy(text);
       alert('已撤回，原回覆內容已複製到剪貼簿');
-      onDone(text);
+      onDone(text, data.undone_git_hash || '');
     });
   });
 }

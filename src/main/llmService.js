@@ -154,6 +154,7 @@ ${templateText}
 
 function buildPrompt({ ticket, source, durationSeconds, userNote, templateText, typeLabel, todayDate }) {
   const { sourceText, needCommitMessage } = buildSourceBlock(source);
+  const template = parseTemplate(templateText, source, todayDate);
   const noCode = source.mode === 'none';
 
   const typeBlock = typeLabel ? `\n【工單類型】${typeLabel}` : '';
@@ -186,11 +187,11 @@ ${
 5. 「根因／問題描述」要以工單需求說明為準(工單內已寫明檢測結果或原因時，必須依工單的說法歸納)，不可只憑某一個檔案的diff自行推論出另一個原因；
 6. 「處理方式」要涵蓋所有與工單相關的功能異動，依功能歸納，不要逐檔說明，也不要只描述diff中排在前面或篇幅最大的某一部分。`
   }
-${noCode ? '' : PRIORITY_RULE}${LANGUAGE_RULE}
+${noCode ? '' : PRIORITY_RULE}${template ? SECTION_RULE : ''}${LANGUAGE_RULE}
 請用以下JSON格式回覆，不要加其他說明文字、不要用markdown code block包起來：
-{"reply": "工單回覆內容，${
+{${replyFormat(template, `工單回覆內容，${
     templateText ? '必須嚴格依照上方【回覆範本參考】的段落標題、順序與格式輸出(保留範本的標題與編號)，內容填入本次實際處理結果' : '條列式說明做了什麼、驗證方式'
-  }，語氣正式、給客戶或PM看", "commitMessage": ${
+  }，語氣正式、給客戶或PM看`)}, "commitMessage": ${
     needCommitMessage ? '"一行的conventional commit訊息，例如 fix: xxx 或 feat: xxx，主題要圍繞這張工單"' : '""'
   }}`;
 }
@@ -208,6 +209,7 @@ function buildTicketsBlock(tickets) {
 
 function buildBatchPrompt({ tickets, source, durationSeconds, userNote, templateText, typeLabel, todayDate }) {
   const { sourceText, needCommitMessage } = buildSourceBlock(source);
+  const template = parseTemplate(templateText, source, todayDate);
 
   const typeBlock = typeLabel ? `\n【回覆範本類型】${typeLabel}` : '';
   const templateBlock = buildTemplateBlock(
@@ -231,11 +233,11 @@ ${sourceText}
 ${templateBlock}
 ${noteBlock}
 
-${source.mode === 'none' ? '' : PRIORITY_RULE}${LANGUAGE_RULE}
+${template ? '【批次規定】sections內的實際處理內容需用工單編號分段，列出每一張工單各自做了什麼。\n' : ''}${source.mode === 'none' ? '' : PRIORITY_RULE}${template ? SECTION_RULE : ''}${LANGUAGE_RULE}
 請用以下JSON格式回覆，不要加其他說明文字、不要用markdown code block包起來：
-{"reply": "共用工單回覆內容，${
+{${replyFormat(template, `共用工單回覆內容，${
     templateText ? '必須嚴格依照上方【回覆範本參考】的段落標題、順序與格式輸出，' : ''
-  }需用工單編號分段列出每一張工單各自做了什麼、驗證方式，語氣正式、給客戶或PM看", "commitMessage": ${
+  }需用工單編號分段列出每一張工單各自做了什麼、驗證方式，語氣正式、給客戶或PM看`)}, "commitMessage": ${
     needCommitMessage ? '"一行的conventional commit訊息，例如 fix: xxx 或 feat: xxx，主題要能涵蓋這幾張工單的共同異動"' : '""'
   }}`;
 }
@@ -246,6 +248,50 @@ function fixQcDate(reply) {
   const unwrapped = (reply || '').replace(/^[ \t]*[（(]([^（）()\n]+)[）)][ \t]*$/gm, '$1');
   return unwrapped.replace(/\d{4}[\/-]\d{1,2}[\/-]\d{1,2}(\s*送QC)/g, `${formatToday()}$1`);
 }
+
+// 小模型照抄範本很不可靠(漏標題、把提示文字當成段落)，所以AI只負責寫各占位段落的內容，
+// 標題、順序、固定文字與日期一律由程式依範本組裝。占位段落=整行被括號包住的行
+function parseTemplate(templateText, source, todayDate) {
+  const slots = [];
+  const lines = (templateText || '').replace(/\r/g, '').split('\n').map((line) => {
+    const m = /^[ \t]*[（(](.+)[）)][ \t]*$/.exec(line);
+    if (!m) return line;
+    if (m[1].includes('送QC')) return `${todayDate} 送QC`;
+    if (/commit/i.test(m[1])) {
+      if (source.mode === 'commits') return source.commits.map((c) => c.hash.slice(0, 7)).join('\n');
+      return source.mode === 'none' ? '無' : '(尚未commit)';
+    }
+    const key = `s${slots.length + 1}`;
+    slots.push({ key, hint: m[1] });
+    return { key };
+  });
+  return slots.length ? { lines, slots } : null;
+}
+
+function fillTemplate({ lines, slots }, sections) {
+  const headings = new Set(lines.filter((l) => typeof l === 'string').map((l) => l.trim().replace(/[:：]$/, '')));
+  const values = {};
+  for (const { key } of slots) {
+    const raw = sections[key];
+    // 模型有時會在段落內重複寫一次標題，拿掉
+    values[key] = (Array.isArray(raw) ? raw.join('\n') : String(raw || ''))
+      .split('\n')
+      .filter((l) => !l.trim() || !headings.has(l.trim().replace(/[:：]$/, '')))
+      .join('\n')
+      .trim();
+  }
+  return lines.map((l) => (typeof l === 'string' ? l : values[l.key])).join('\n').trim();
+}
+
+// reply欄位的輸出要求：有占位段落的範本改要sections，其餘維持reply
+function replyFormat(template, fallback) {
+  if (!template) return `"reply": "${fallback}"`;
+  const fields = template.slots.map((x) => `"${x.key}": "填入「${x.hint.replace(/"/g, "'")}」的內容"`).join(', ');
+  return `"sections": {${fields}}`;
+}
+
+const SECTION_RULE =
+  '【分段輸出規定】範本的標題、順序與日期由系統自動組裝；sections的每個欄位只寫該段內容，不要重複段落標題，不要提到檔名、函式或API名稱。\n';
 
 // LLM輸出的JSON常見毛病：內容含PHP命名空間(use App\User;)或Windows路徑，反斜線沒跳脫成「\\」，
 // 導致「\U」這類非法跳脫讓JSON.parse失敗；或字串內直接放了實際換行/Tab。
@@ -303,12 +349,13 @@ function tryParseJson(text) {
   return null;
 }
 
-function parseResult(text, needCommitMessage = true) {
+function parseResult(text, needCommitMessage = true, template = null) {
   const trimmed = text.trim().replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim();
   const parsed = tryParseJson(trimmed);
   if (parsed) {
+    const reply = template && parsed.sections ? fillTemplate(template, parsed.sections) : parsed.reply || trimmed;
     return {
-      reply: fixQcDate(parsed.reply || trimmed),
+      reply: fixQcDate(reply),
       commitMessage: needCommitMessage ? parsed.commitMessage || '' : '',
     };
   }
@@ -316,16 +363,65 @@ function parseResult(text, needCommitMessage = true) {
   return { reply: fixQcDate(trimmed), commitMessage: '' };
 }
 
+// Ollama預設上下文只有4096 token，超過時會「默默」丟掉prompt開頭(工單標題、需求說明正好在開頭)，
+// AI就只能瞎編。它的OpenAI相容介面(/v1)又不接受num_ctx，所以偵測到Ollama時改走原生/api/chat
+const OLLAMA_CTX_STEPS = [16384, 24576, 32768]; // 固定級距，避免每次大小不同讓Ollama一直重新載入模型
+const OUTPUT_RESERVE = 4096; // 留給模型思考與回覆的額度
+
+// 寧可高估：中日韓文字與全形符號約1字1 token，英數程式碼約3字1 token
+function estimateTokens(text) {
+  const wide = (text.match(/[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/g) || []).length;
+  return wide + Math.ceil((text.length - wide) / 3);
+}
+
+const ollamaCache = new Map();
+
+async function ollamaOrigin(baseURL) {
+  if (!ollamaCache.has(baseURL)) {
+    let origin = null;
+    try {
+      const url = new URL(baseURL).origin;
+      const res = await fetch(`${url}/api/version`, { signal: AbortSignal.timeout(3000) });
+      if (res.ok && (await res.json()).version) origin = url;
+    } catch (e) {
+      return null; // 連不上時不快取，下次再偵測
+    }
+    ollamaCache.set(baseURL, origin);
+  }
+  return ollamaCache.get(baseURL);
+}
+
+async function callOllama(origin, model, messages) {
+  const needed = estimateTokens(messages.map((m) => m.content).join('\n')) + OUTPUT_RESERVE;
+  const numCtx = OLLAMA_CTX_STEPS.find((n) => n >= needed);
+  if (!numCtx) throw new Error(`送給AI的內容過長(約${needed} token)，請減少勾選的commit或精簡工單內容`);
+  // 用串流接收，生成時間較久時才不會因為遲遲收不到回應標頭而逾時
+  const res = await fetch(`${origin}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, messages, stream: true, options: { num_ctx: numCtx, temperature: 0.3 } }),
+    signal: AbortSignal.timeout(10 * 60 * 1000),
+  });
+  if (!res.ok) throw new Error(`Ollama回應錯誤 ${res.status}：${await res.text()}`);
+  let content = '';
+  for (const line of (await res.text()).split('\n')) {
+    if (!line.trim()) continue;
+    const data = JSON.parse(line);
+    if (data.error) throw new Error(`Ollama回應錯誤：${data.error}`);
+    content += (data.message && data.message.content) || '';
+  }
+  return content;
+}
+
 async function callLlm(prompt) {
   const llm = settingsStore.get('llm');
-  const completion = await client().chat.completions.create({
-    model: llm.model,
-    messages: [
-      { role: 'system', content: '你是台灣的資深工程師，所有中文輸出一律使用繁體中文(台灣用語)，絕對不可使用簡體字。' },
-      { role: 'user', content: prompt },
-    ],
-    temperature: 0.3,
-  });
+  const messages = [
+    { role: 'system', content: '你是台灣的資深工程師，所有中文輸出一律使用繁體中文(台灣用語)，絕對不可使用簡體字。' },
+    { role: 'user', content: prompt },
+  ];
+  const origin = await ollamaOrigin(llm.baseURL);
+  if (origin) return callOllama(origin, llm.model, messages);
+  const completion = await client().chat.completions.create({ model: llm.model, messages, temperature: 0.3 });
   return completion.choices[0].message.content || '';
 }
 
@@ -371,7 +467,8 @@ async function generateTicketReply({ ticket, source, durationSeconds, userNote, 
   const { source: narrowed, filterInfo } = await narrowSource(source, [ticket], userNote);
   const prompt = buildPrompt({ ticket, source: narrowed, durationSeconds, userNote, templateText, typeLabel, todayDate: formatToday() });
   const text = await callLlm(prompt);
-  return { ...parseResult(text, source.mode === 'uncommitted'), filterInfo };
+  const template = parseTemplate(templateText, source, formatToday());
+  return { ...parseResult(text, source.mode === 'uncommitted', template), filterInfo };
 }
 
 // 批次提交專用：tickets是這次一起選取、要套用同一份回覆的工單陣列(同一個專案)
@@ -379,7 +476,8 @@ async function generateBatchReply({ tickets, source, durationSeconds, userNote, 
   const { source: narrowed, filterInfo } = await narrowSource(source, tickets, userNote);
   const prompt = buildBatchPrompt({ tickets, source: narrowed, durationSeconds, userNote, templateText, typeLabel, todayDate: formatToday() });
   const text = await callLlm(prompt);
-  return { ...parseResult(text, source.mode === 'uncommitted'), filterInfo };
+  const template = parseTemplate(templateText, source, formatToday());
+  return { ...parseResult(text, source.mode === 'uncommitted', template), filterInfo };
 }
 
 module.exports = { generateTicketReply, generateBatchReply };

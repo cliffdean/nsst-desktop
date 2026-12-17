@@ -426,6 +426,9 @@
               <button id="btn-do-git-commit" type="button" class="hidden">確認：用這個訊息執行 git commit</button>
               <span id="git-commit-status" class="meta"></span>
             </div>
+            <label>Git Hash(選填；勾選commit或執行git commit後自動帶入，多個用逗號分隔)
+              <input type="text" id="reply-git-hash" />
+            </label>
             <label>標記狀態
               <select id="reply-status"></select>
             </label>
@@ -487,9 +490,16 @@
           <label>共用回覆內容
             <textarea id="batch-reply-info" rows="8"></textarea>
           </label>
-          <label>Commit訊息(產生後可直接複製去 git commit，批次不提供自動commit，請自行手動執行)
+          <label>Commit訊息(產生後可直接複製去 git commit，或用下方按鈕直接由本工具執行)
             <textarea id="batch-reply-commit-message" rows="4"></textarea>
             <button id="btn-batch-copy-commit">複製</button>
+          </label>
+          <div class="actions">
+            <button id="btn-batch-do-git-commit" type="button" class="hidden">確認：用這個訊息執行 git commit</button>
+            <span id="batch-git-commit-status" class="meta"></span>
+          </div>
+          <label>Git Hash(選填，會填到每一張工單；勾選commit或執行git commit後自動帶入，多個用逗號分隔)
+            <input type="text" id="batch-reply-git-hash" />
           </label>
           <label>標記狀態
             <select id="batch-reply-status">

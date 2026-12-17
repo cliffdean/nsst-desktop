@@ -154,7 +154,9 @@ async function commitAll(projectId, message) {
   const git = repo(repoPath);
   await git.add(['-A']);
   const result = await git.commit(message);
-  return { repoPath, commit: result.commit || null, summary: result.summary };
+  // 回覆工單只填7碼短hash；沒有產生commit時不能拿HEAD充數
+  const hash = result.commit ? (await git.revparse(['--short=7', 'HEAD'])).trim() : null;
+  return { repoPath, commit: result.commit || null, hash, summary: result.summary };
 }
 
 module.exports = { collectChanges, resolveRepoPath, listCommits, getCommitsDetail, getCommitFiles, getCommitFileDiff, commitAll };
