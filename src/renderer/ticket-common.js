@@ -914,6 +914,7 @@ function ticketFullInfoRows(ticket) {
     ['系統功能版本', { html: versionEditorHtml(ticket) }],
     ['負責業務', ticket.sales_name],
     ['預計工時', { html: fieldEditorHtml(ticket, 'estimate') }],
+    ['AI預測工時', ticket.predicted_hours != null ? `${ticket.predicted_hours} 小時` : '-'],
     ['創建日期', validTime(ticket.created_at)],
     ['任務開始日期', { html: timeEditorHtml(ticket, 'start_time') }],
     ['任務結束日期', { html: timeEditorHtml(ticket, 'end_time') }],

@@ -32,7 +32,7 @@ async function collectChanges(sinceIso, projectId) {
   let log = [];
   if (sinceIso) {
     const logResult = await git.log(['--since', sinceIso]);
-    log = logResult.all.map((c) => ({ hash: c.hash, message: c.message, date: c.date }));
+    log = logResult.all.map((c) => ({ hash: c.hash, message: c.message, body: (c.body || '').trim(), date: c.date }));
   }
 
   const branch = await git.revparse(['--abbrev-ref', 'HEAD']);

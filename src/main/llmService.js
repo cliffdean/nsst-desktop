@@ -53,6 +53,28 @@ function uncommittedDiff(source) {
   return [source.diffStaged, source.diffUnstaged, source.diffUntracked].filter(Boolean).join('\n');
 }
 
+// 抓diff新增行裡的程式註解：註解寫的是「這段在做什麼」，比程式碼本身更貼近工單描述的功能
+const COMMENT_MAX_CHARS = 3000;
+
+function extractComments(diffText) {
+  const found = new Set();
+  let used = 0;
+  for (const line of (diffText || '').split('\n')) {
+    if (!line.startsWith('+') || line.startsWith('+++')) continue;
+    const code = line.slice(1).trim();
+    // 整行註解；行尾註解只收含中文的，避免把網址、字串裡的「//」誤認成註解
+    const m = /^(?:\/\/+|\/\*+|\*(?=\s)|<!--|\{\{--|#(?=\s)|--(?=\s))(.*)$/.exec(code) || /\s\/\/(.*[一-鿿].*)$/.exec(code);
+    if (!m) continue;
+    const comment = m[1].replace(/(\*\/|-->|--\}\})\s*$/, '').trim();
+    // 略過分隔線、PHPDoc/JSDoc標籤這類沒有說明意義的內容
+    if (!/[A-Za-z一-鿿]{2}/.test(comment) || comment.startsWith('@') || found.has(comment)) continue;
+    if (used + comment.length > COMMENT_MAX_CHARS) break;
+    found.add(comment);
+    used += comment.length;
+  }
+  return [...found].map((c) => `- ${c}`).join('\n');
+}
+
 // 兩種來源：commits=工單其實已經commit過了，選幾筆現有的commit來寫回覆(不需要再產生commit訊息);
 // uncommitted=目前工作區還沒commit的變更，這就是這次要做的內容，還需要生成commit訊息
 // 單張工單與批次工單共用同一套來源說明邏輯，只有前面包的工單資訊區塊不同
@@ -66,27 +88,46 @@ function buildSourceBlock(source) {
       '請完全依據【使用者補充說明／參考】與工單需求說明，整理出實際處理內容與結果，套用回覆範本格式並潤飾成正式語氣；\n' +
       '嚴禁捏造程式碼修改、檔案異動、git提交等內容，補充說明沒提到的處理動作不要自行編造；範本中專屬於程式修改的段落，若無對應內容，請簡短註明「本次無程式碼異動」。';
   } else if (source.mode === 'commits') {
-    sourceText =
-      `【本次參考的git提交紀錄(已經commit過了，不需要再產生commit訊息，commitMessage請回空字串)】\n` +
-      (source.filtered ? '(diff過大，下面只保留依工單內容篩選出的相關片段)\n' : '') +
-      source.commits
-        .map((c, i) => `--- 提交${i + 1} (${c.hash.slice(0, 7)}) ---\n訊息：${c.message}\ndiff(節錄)：\n${source.filtered ? c.diff || '(沒有與工單相關的片段)' : source.full ? c.diff : fitDiff(c.diff, 6000)}`)
-        .join('\n\n');
+    const label = (c, i) => `--- 提交${i + 1} (${c.hash.slice(0, 7)}) ---`;
+    // 註解要在diff節錄之前抓，才不會跟著被切掉
+    const comments = extractComments(source.commits.map((c) => c.diff || '').join('\n'));
+    sourceText = `【第一優先依據：本次commit訊息(已經commit過了，不需要再產生commit訊息，commitMessage請回空字串)】
+${source.commits.map((c, i) => `${label(c, i)}\n${c.message}`).join('\n\n')}
+
+【第二優先依據：異動程式中的註解】
+${comments || '(無)'}
+
+【最後參考：程式碼diff(只用來確認與補充上面兩項${source.filtered ? '；diff過大，只保留依工單內容篩選出的相關片段' : ''})】
+${source.commits
+  .map((c, i) => `${label(c, i)}\n${source.filtered ? c.diff || '(沒有與工單相關的片段)' : source.full ? c.diff : fitDiff(c.diff, 6000)}`)
+  .join('\n\n')}`;
   } else {
     const diffText = source.filtered ? source.filteredDiff : source.full ? uncommittedDiff(source) : fitDiff(uncommittedDiff(source), 16000);
-    const commitsText = (source.commitsSince || []).map((c) => `- ${c.message}`).join('\n');
+    const commitsText = (source.commitsSince || []).map((c) => `- ${c.message}${c.body ? `\n${c.body}` : ''}`).join('\n');
+    const comments = extractComments(source.filtered ? source.filteredDiff : uncommittedDiff(source));
     sourceText = `【目前git分支】${source.branch}
 【變更的檔案】
 ${(source.changedFiles || []).join('\n') || '(無未commit變更)'}
 
-【期間內已commit的訊息】
+【第一優先依據：期間內已commit的訊息】
 ${commitsText || '(無)'}
 
-【尚未commit的程式碼diff(${source.filtered ? '過大，只保留依工單內容篩選出的相關片段' : '節錄'})】
+【第二優先依據：異動程式中的註解】
+${comments || '(無)'}
+
+【最後參考：尚未commit的程式碼diff(只用來確認與補充上面兩項；${source.filtered ? '過大，只保留依工單內容篩選出的相關片段' : '節錄'})】
 ${diffText || '(無)'}`;
   }
   return { sourceText, needCommitMessage };
 }
+
+// 回覆內容的取材順序與寫法，單張與批次共用
+const PRIORITY_RULE =
+  '【依據優先順序】撰寫reply時依序採用：\n' +
+  '(1) commit訊息：以它描述的內容作為「我們實現了什麼」的主軸(只取與工單相關的部分)；\n' +
+  '(2) 程式註解：用來補充commit訊息沒講到的功能行為與原因；\n' +
+  '(3) 程式碼diff：只用來確認前兩者，或在前兩者沒有與工單相關的內容時才由此歸納。\n' +
+  '請對照工單需求說明整體實現的功能與使用者看得到的效果，不要描述程式怎麼寫(函式、變數、檔案、程式結構)。\n';
 
 // 範本裡「送QC/品保測試」這類日期只是範例格式，一律要求AI換成今天的實際日期，不要照抄或留占位文字給使用者填
 // 輸出語言：一律台灣繁體中文，避免模型(尤其是中文模型)飄成簡體
@@ -140,12 +181,12 @@ ${
       : `【範圍規定】下面的git異動(commit/diff)可能一次包含多張工單的內容，你只負責「這一張工單」：
 1. 先依工單標題與需求說明判斷範圍，只挑出與這張工單直接相關的檔案與異動來說明；
 2. 與這張工單無關的異動(其他功能、其他工單、順手修改)一律不要寫進reply，也不要提到有其他異動；
-3. 說明內容必須以git實際修改為依據(改了哪些檔案、邏輯)，不可憑空捏造沒有改過的內容；
+3. 說明內容必須以git實際異動(commit訊息、註解、diff)為依據，不可憑空捏造沒有做過的內容；
 4. 若git異動裡完全找不到與這張工單相關的內容，請在reply如實說明「本次提交未包含此工單相關異動」，不要硬湊；
 5. 「根因／問題描述」要以工單需求說明為準(工單內已寫明檢測結果或原因時，必須依工單的說法歸納)，不可只憑某一個檔案的diff自行推論出另一個原因；
-6. 「處理方式」要涵蓋所有與工單相關的檔案異動，不要只描述diff中排在前面或篇幅最大的某一部分。`
+6. 「處理方式」要涵蓋所有與工單相關的功能異動，依功能歸納，不要逐檔說明，也不要只描述diff中排在前面或篇幅最大的某一部分。`
   }
-${LANGUAGE_RULE}
+${noCode ? '' : PRIORITY_RULE}${LANGUAGE_RULE}
 請用以下JSON格式回覆，不要加其他說明文字、不要用markdown code block包起來：
 {"reply": "工單回覆內容，${
     templateText ? '必須嚴格依照上方【回覆範本參考】的段落標題、順序與格式輸出(保留範本的標題與編號)，內容填入本次實際處理結果' : '條列式說明做了什麼、驗證方式'
@@ -190,7 +231,7 @@ ${sourceText}
 ${templateBlock}
 ${noteBlock}
 
-${LANGUAGE_RULE}
+${source.mode === 'none' ? '' : PRIORITY_RULE}${LANGUAGE_RULE}
 請用以下JSON格式回覆，不要加其他說明文字、不要用markdown code block包起來：
 {"reply": "共用工單回覆內容，${
     templateText ? '必須嚴格依照上方【回覆範本參考】的段落標題、順序與格式輸出，' : ''

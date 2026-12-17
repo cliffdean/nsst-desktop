@@ -2432,7 +2432,7 @@ function renderTicketList() {
           <span>#${t.id} ${t.project_name || t.name || ''}</span>${severityBadge(t)}${statusBadge(t)}
         </div>
         <div class="summary">${t.summary || ''}</div>
-        <div class="meta">${state.projectView && t.p_user_name ? `負責：${escapeHtml(t.p_user_name)}　` : ''}${t.created_at ? `建單：${escapeHtml(String(t.created_at).slice(0, 10))}　` : ''}開始：${t.start_time || '-'}　預定完成：${ticketDueValue(t) || '-'}${t.version_text ? `　版本：${escapeHtml(t.version_text)}` : ''}</div>
+        <div class="meta">${state.projectView && t.p_user_name ? `負責：${escapeHtml(t.p_user_name)}　` : ''}${t.created_at ? `建單：${escapeHtml(String(t.created_at).slice(0, 10))}　` : ''}開始：${t.start_time || '-'}　預定完成：${ticketDueValue(t) || '-'}${t.predicted_hours != null ? `　AI預測工時：${escapeHtml(String(t.predicted_hours))} 小時` : ''}${t.version_text ? `　版本：${escapeHtml(t.version_text)}` : ''}</div>
         ${readonly && !t.pending_reply ? '' : timerControlsHtml(t)}
         <div class="card-actions-row">
           <button class="btn-card-view-full" data-id="${t.id}" title="在右側打開這張工單的完整詳情">查看工單</button>
