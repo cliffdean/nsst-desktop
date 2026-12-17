@@ -268,41 +268,67 @@ function parseTemplate(templateText, source, todayDate) {
   return slots.length ? { lines, slots } : null;
 }
 
+// 段落內容整理成「一點一行」並由程式編號，不靠模型自己換行。
+// 模型可能回陣列、換行字串，或把「1. … 2. …」全擠在同一行，三種都要拆開
+function formatPoints(raw, headings) {
+  const lines = (Array.isArray(raw) ? raw : [raw])
+    .flatMap((item) => {
+      const text = String(item || '');
+      // 同時出現1.與2.才視為擠在一起的條列，避免誤拆版本號或單一數字
+      const crowded = /(^|\D)1[.、](?!\d)/.test(text) && /\D2[.、](?!\d)/.test(text);
+      return text.split(crowded ? /\n|(?<=[\s：:；;。，,])(?=\d{1,2}[.、](?!\d))/ : /\n/);
+    })
+    .map((l) => l.trim().replace(/^(\d{1,2}[.、](?!\d)|[-•*‧・]\s)\s*/, '').replace(/[；;]$/, ''))
+    .filter((l) => l && !headings.has(l.replace(/[:：]$/, '')));
+  // 批次回覆的工單分段標題不編號，每張工單各自從1開始
+  const isGroup = (l) => /^【?(工單\s*)?#\d+/.test(l);
+  if (lines.filter((l) => !isGroup(l)).length < 2) return lines.join('\n');
+  let n = 0;
+  return lines
+    .map((l) => {
+      if (isGroup(l)) {
+        n = 0;
+        return l;
+      }
+      return `${++n}. ${l}`;
+    })
+    .join('\n');
+}
+
 function fillTemplate({ lines, slots }, sections) {
   const headings = new Set(lines.filter((l) => typeof l === 'string').map((l) => l.trim().replace(/[:：]$/, '')));
   const values = {};
-  for (const { key } of slots) {
-    const raw = sections[key];
-    // 模型有時會在段落內重複寫一次標題，拿掉
-    values[key] = (Array.isArray(raw) ? raw.join('\n') : String(raw || ''))
-      .split('\n')
-      .filter((l) => !l.trim() || !headings.has(l.trim().replace(/[:：]$/, '')))
-      .join('\n')
-      .trim();
-  }
+  for (const { key } of slots) values[key] = formatPoints(sections[key], headings);
   return lines.map((l) => (typeof l === 'string' ? l : values[l.key])).join('\n').trim();
 }
 
 // reply欄位的輸出要求：有占位段落的範本改要sections，其餘維持reply
 function replyFormat(template, fallback) {
   if (!template) return `"reply": "${fallback}"`;
-  const fields = template.slots.map((x) => `"${x.key}": "填入「${x.hint.replace(/"/g, "'")}」的內容"`).join(', ');
+  const fields = template.slots.map((x) => `"${x.key}": ["「${x.hint.replace(/"/g, "'")}」的第1個要點", "第2個要點"]`).join(', ');
   return `"sections": {${fields}}`;
 }
 
 const SECTION_RULE =
-  '【分段輸出規定】範本的標題、順序與日期由系統自動組裝；sections的每個欄位只寫該段內容，不要重複段落標題，不要提到檔名、函式或API名稱。\n';
+  '【分段輸出規定】範本的標題、順序與日期由系統自動組裝；sections的每個欄位是字串陣列，一個要點一個元素(只有一點就只放一個元素)，元素開頭不要加編號；只寫該段內容，不要重複段落標題，不要提到檔名、函式或API名稱。\n';
 
 // LLM輸出的JSON常見毛病：內容含PHP命名空間(use App\User;)或Windows路徑，反斜線沒跳脫成「\\」，
 // 導致「\U」這類非法跳脫讓JSON.parse失敗；或字串內直接放了實際換行/Tab。
-// 這裡逐字掃描，只在字串內修補：非法跳脫補成「\\」、控制字元轉成對應的跳脫寫法
+// 這裡逐字掃描：字串內修補非法跳脫與控制字元；字串外補上漏掉的「]」「}」(例如 ["無"}, )
 function repairJson(text) {
   let out = '';
   let inString = false;
+  const closers = []; // 尚未閉合的括號，依序記下應該出現的結尾符號
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (!inString) {
       if (ch === '"') inString = true;
+      else if (ch === '{') closers.push('}');
+      else if (ch === '[') closers.push(']');
+      else if ((ch === '}' || ch === ']') && closers.includes(ch)) {
+        while (closers[closers.length - 1] !== ch) out += closers.pop();
+        closers.pop();
+      }
       out += ch;
       continue;
     }
@@ -330,6 +356,7 @@ function repairJson(text) {
     else if (ch < ' ') out += '';
     else out += ch;
   }
+  if (!inString) out += closers.reverse().join(''); // 字串沒結束代表內容被截斷，不硬補
   return out;
 }
 
@@ -359,6 +386,8 @@ function parseResult(text, needCommitMessage = true, template = null) {
       commitMessage: needCommitMessage ? parsed.commitMessage || '' : '',
     };
   }
+  // 壞掉的JSON貼進回覆沒有人看得懂，直接報錯讓使用者重新產生
+  if (trimmed.startsWith('{')) throw new Error('AI回傳的格式錯誤，請再按一次產生');
   // LLM沒有照格式回，就整段當作回覆內容，commit訊息留空讓使用者自己補
   return { reply: fixQcDate(trimmed), commitMessage: '' };
 }
@@ -399,7 +428,8 @@ async function callOllama(origin, model, messages) {
   const res = await fetch(`${origin}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, messages, stream: true, options: { num_ctx: numCtx, temperature: 0.3 } }),
+    // 兩種用途(產生回覆、關鍵字聯想)都要JSON，由Ollama限制輸出語法
+    body: JSON.stringify({ model, messages, stream: true, format: 'json', options: { num_ctx: numCtx, temperature: 0.3 } }),
     signal: AbortSignal.timeout(10 * 60 * 1000),
   });
   if (!res.ok) throw new Error(`Ollama回應錯誤 ${res.status}：${await res.text()}`);
